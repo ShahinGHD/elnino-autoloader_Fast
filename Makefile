@@ -13,7 +13,10 @@ LIBS := $(TARGET)/lib/libmicrohttpd.a -L$(TARGET)/lib -lpthread \
         -lSceNetCtl -lSceUserService -lSceSystemService -lSceAppInstUtil
 EMBEDDED_AUTOLOAD_H := include/embedded_autoload.h
 EMBEDDED_AUTOLOAD_C := include/embedded_autoload.c
-SRCS := src/main.c src/http_server.c $(INSTALLER_COMMON_SRCS) $(EMBEDDED_AUTOLOAD_C)
+EMBEDDED_EXTRAS_H := include/embedded_extras.h
+EMBEDDED_EXTRAS_C := include/embedded_extras.c
+EXTRAS_FILES := $(wildcard payloads/extras/*)
+SRCS := src/main.c src/http_server.c $(INSTALLER_COMMON_SRCS) $(EMBEDDED_AUTOLOAD_C) $(EMBEDDED_EXTRAS_C)
 ELF := installer.elf
 
 # One version per make invocation, including dirty-tree builds.
@@ -65,6 +68,9 @@ assets/icon.ico:
 $(EMBEDDED_AUTOLOAD_C): payloads/autoload.elf tools/gen_embedded_autoload.py
 	$(PYTHON) tools/gen_embedded_autoload.py
 
+$(EMBEDDED_EXTRAS_C): $(EXTRAS_FILES) tools/gen_embedded_extras.py
+	$(PYTHON) tools/gen_embedded_extras.py
+
 # Offline autoloader page: the self-contained ElNino frontend (PS5 14.00-14.42)
 # with its own WebKit/kernel chain and bundled elfldr; no Wobkot/remote-loader
 # runtime is staged.
@@ -85,7 +91,7 @@ registry: version page $(INSTALLER_LOGO)
 	@echo "$(BUILD_VERSION)" > $(STAGE)/VERSION
 	$(PYTHON) tools/gen_file_registry.py $(STAGE) $(word 1,$(REGISTRY)) $(word 2,$(REGISTRY))
 
-$(ELF): registry icons $(SRCS) $(wildcard include/*.h) $(INSTALLER_COMMON_HEADERS) $(EMBEDDED_AUTOLOAD_C)
+$(ELF): registry icons $(SRCS) $(wildcard include/*.h) $(INSTALLER_COMMON_HEADERS) $(EMBEDDED_AUTOLOAD_C) $(EMBEDDED_EXTRAS_C)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) include/file_registry.c $(LIBS)
 	$(STRIP) $@
 
@@ -94,6 +100,6 @@ dev: page
 
 clean:
 	rm -rf $(STAGE) build/autoloader
-	rm -f $(ELF) $(REGISTRY) $(EMBEDDED_AUTOLOAD_H) $(EMBEDDED_AUTOLOAD_C) include/wkali_version.h
+	rm -f $(ELF) $(REGISTRY) $(EMBEDDED_AUTOLOAD_H) $(EMBEDDED_AUTOLOAD_C) $(EMBEDDED_EXTRAS_H) $(EMBEDDED_EXTRAS_C) include/wkali_version.h
 
 .PHONY: all version print-version test test-native icons page registry dev clean
