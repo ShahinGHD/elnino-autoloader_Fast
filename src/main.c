@@ -28,6 +28,7 @@
 #include "ps5_launcher.h"
 #include "inflate.h"
 #include "embedded_autoload.h"
+#include "embedded_extras.h"
 
 /* Install the bundled unified autoloader (with Payload Manager NG embedded)
  * under /data so the cached ElNino page can pass elfldr a local file:/ URI
@@ -86,6 +87,108 @@ static int write_embedded_autoload(void) {
     }
     installer_log("[WKALI] Installed offline autoload payload: %s (%zu bytes)\n", path, size);
     return 0;
+}
+
+/* Recursively create every directory component of a path (like mkdir -p). The
+ * path passed in is a directory (no trailing filename). */
+static int mkdir_p(const char *path) {
+    char tmp[512];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(tmp))
+        return -1;
+    memcpy(tmp, path, len + 1);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+                return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+        return -1;
+    return 0;
+}
+
+/* Write one embedded extra (nexHEN / kstuff / autoload.txt) to its /data path,
+ * creating parent directories and inflating raw-DEFLATE data if needed. */
+static int write_one_extra(const embedded_extra_t *e) {
+    char dir[512];
+    size_t plen = strlen(e->path);
+    if (plen == 0 || plen >= sizeof(dir)) {
+        installer_log("[WKALI] Extra path too long: %s\n", e->path);
+        return -1;
+    }
+    memcpy(dir, e->path, plen + 1);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = '\0';
+        if (mkdir_p(dir) != 0) {
+            installer_log("[WKALI] Could not create %s: errno=%d\n", dir, errno);
+            return -1;
+        }
+    }
+
+    const unsigned char *data = e->data;
+    unsigned char *inflated = NULL;
+    size_t size = e->orig_size;
+    if (e->compressed) {
+        inflated = malloc(e->orig_size);
+        if (!inflated) {
+            installer_log("[WKALI] Out of memory inflating %s\n", e->path);
+            return -1;
+        }
+        unsigned long destlen = e->orig_size;
+        unsigned long sourcelen = e->size;
+        int err = puff(inflated, &destlen, e->data, &sourcelen);
+        if (err != 0 || destlen != e->orig_size) {
+            installer_log("[WKALI] Inflate failed for %s (%d, %lu/%u)\n", e->path, err, destlen, e->orig_size);
+            free(inflated);
+            return -1;
+        }
+        data = inflated;
+    }
+
+    int fd = open(e->path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        installer_log("[WKALI] Could not open %s: errno=%d\n", e->path, errno);
+        free(inflated);
+        return -1;
+    }
+    size_t offset = 0;
+    int failed = 0;
+    while (offset < size) {
+        ssize_t written = write(fd, data + offset, size - offset);
+        if (written <= 0) {
+            failed = 1;
+            break;
+        }
+        offset += (size_t)written;
+    }
+    if (close(fd) != 0)
+        failed = 1;
+    free(inflated);
+    if (failed || offset != size) {
+        installer_log("[WKALI] Failed writing %s (%zu/%zu bytes)\n", e->path, offset, size);
+        return -1;
+    }
+    installer_log("[WKALI] Installed extra: %s (%zu bytes)\n", e->path, size);
+    return 0;
+}
+
+/* Drop every embedded extra onto internal storage at install time. */
+static void write_embedded_extras(void) {
+    for (unsigned int i = 0; i < embedded_extras_count; i++)
+        (void)write_one_extra(&embedded_extras[i]);
+}
+
+/* Remove the ps5_autoloader handoff left by older installer versions. While it
+ * exists, the outer autoloader runs that list headless and Payload Manager
+ * never starts, so delete it and let the launch fall through to PM. */
+static void cleanup_legacy_autoload(void) {
+    unlink("/data/ps5_autoloader/autoload.txt");
+    unlink("/data/ps5_autoloader/nexHEN-PS5.elf");
+    rmdir("/data/ps5_autoloader");
 }
 
 static pid_t find_pid(const char *name) {
@@ -174,6 +277,13 @@ int main(void) {
     /* Place the bundled autoloader/payload-manager ELF on internal storage
      * before the browser caches the page that references it. */
     (void)write_embedded_autoload();
+
+    /* Also drop the embedded extras (nexHEN, kstuff, autoload.txt) under /data
+     * so launching the cached tile jailbreaks and loads them with no USB/FTP. */
+    write_embedded_extras();
+
+    /* Remove the old ps5_autoloader handoff so launches fall through to PM. */
+    cleanup_legacy_autoload();
 
     /* The homescreen app is installed/updated only AFTER the browser has
      * finished caching (via the /install route), so a shortcut is never
